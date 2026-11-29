@@ -6,11 +6,18 @@ import { NearGrab } from './grabMethods';
 import { TargetParticles } from './targetParticles';
 import { palmTargets } from './palmTargets';
 
+const FLICK_WINDOW = 0.18;
+const FLICK_ANGLE = 12 * Math.PI / 180;
+const PULL_WINDOW = 0.65;
+
 interface Aim {
   item: Item;
   start: Vector3;
   direction: Vector3;
   time: number;
+  flickDirection: Vector3;
+  flickTime: number;
+  pullAfter: number;
 }
 
 /** 親指と中指でつまんだまま、手のひらを向けて手前に引くと、物が手元まで来る。 */
@@ -43,26 +50,53 @@ export class SummonGrab extends NearGrab implements Feature {
         continue;
       }
       const aim = this.aims.get(hand);
-      if (aim && ctx.time - aim.time < 0.65 && this.app.items.all.includes(aim.item)
-          && !this.app.items.holdersOf(aim.item).length && !this.flights.has(aim.item)) {
+      const available = (item: Item) => !this.flights.has(item) && !this.app.items.holdersOf(item).length;
+      if (!aim || !this.app.items.all.includes(aim.item) || !available(aim.item)) {
+        const item = palmTargets(this.app.items, hand).find(available);
+        if (item) {
+          this.aims.set(hand, {
+            item, start: hand.grabPosition.clone(), direction: hand.palmNormal.clone(), time: ctx.time,
+            flickDirection: hand.palmNormal.clone(), flickTime: ctx.time, pullAfter: ctx.time,
+          });
+        } else this.aims.delete(hand);
+        this.show(hand, ctx.time, item);
+        continue;
+      }
+
+      const flickElapsed = ctx.time - aim.flickTime;
+      if (flickElapsed <= FLICK_WINDOW && aim.flickDirection.angleTo(hand.palmNormal) >= FLICK_ANGLE) {
+        const next = palmTargets(this.app.items, hand).find((item) => item !== aim.item && available(item));
+        if (next) aim.item = next;
+        aim.flickDirection.copy(hand.palmNormal);
+        aim.flickTime = ctx.time;
+        aim.pullAfter = ctx.time + FLICK_WINDOW;
+        aim.start.copy(hand.grabPosition);
+        aim.direction.copy(hand.palmNormal);
+        aim.time = ctx.time;
+        this.show(hand, ctx.time, aim.item);
+        continue;
+      }
+      if (flickElapsed >= FLICK_WINDOW) {
+        aim.flickDirection.copy(hand.palmNormal);
+        aim.flickTime = ctx.time;
+      }
+
+      if (ctx.time < aim.pullAfter || ctx.time - aim.time >= PULL_WINDOW) {
+        aim.start.copy(hand.grabPosition);
+        aim.direction.copy(hand.palmNormal);
+        aim.time = ctx.time;
+      } else {
         const travel = this.destination.subVectors(hand.grabPosition, aim.start);
-        if (travel.dot(aim.direction) < -0.11 && travel.length() < 0.28) {
+        if (aim.direction.angleTo(hand.palmNormal) < FLICK_ANGLE
+            && travel.dot(aim.direction) < -0.11 && travel.length() < 0.28) {
           this.flights.set(aim.item, hand);
           this.summoned.add(hand);
           this.aims.delete(hand);
           this.show(hand, ctx.time);
           continue;
         }
-        this.show(hand, ctx.time, aim.item);
-        continue;
       }
-      const item = palmTargets(this.app.items, hand).find((candidate) => !this.flights.has(candidate));
-      if (item) {
-        this.aims.set(hand, {
-          item, start: hand.grabPosition.clone(), direction: hand.palmNormal.clone(), time: ctx.time,
-        });
-      } else this.aims.delete(hand);
-      this.show(hand, ctx.time, item);
+      this.show(hand, ctx.time, aim.item);
     }
     for (const [item, hand] of this.flights) {
       if (!hand.tracked || !this.app.items.all.includes(item) || this.app.items.holdersOf(item).length) {
