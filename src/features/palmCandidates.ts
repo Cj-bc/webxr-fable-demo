@@ -2,9 +2,10 @@ import { BoxHelper, Vector3 } from 'three';
 import type { App, Feature, FrameContext } from '../app';
 import type { HandState } from '../input';
 import type { Item } from '../items';
-import { fingerGapTargets } from '../interactions/fingerGapTargets';
+import { fingerGap, fingerGapTargets } from '../interactions/fingerGapTargets';
 import { TargetParticles } from '../interactions/targetParticles';
 import { CanvasPanel } from '../ui/canvasPanel';
+import { FingerGapVolume } from '../ui/fingerGapVolume';
 import type { PointerEvent, PointerQuery, PointerTarget } from '../ui/pointers';
 
 const MAX_CANDIDATES = 5;
@@ -13,6 +14,7 @@ const LABELS = { ball: 'ボール', block: 'ブロック', photo: '写真', stro
 export class PalmCandidates implements Feature, PointerTarget {
   readonly name = 'palmCandidates';
   enabled = false;
+  private volume: FingerGapVolume | null = null;
   private panel: CanvasPanel | null = null;
   private candidates: Item[] = [];
   private highlight: BoxHelper | null = null;
@@ -40,8 +42,14 @@ export class PalmCandidates implements Feature, PointerTarget {
     const right = this.app.input.right;
     const nearPanel = right.tracked && this.panel?.mesh.visible
       && Math.abs(this.panel.project(right.tipPosition)?.distance ?? Infinity) < 0.07;
-    if (aiming && !nearPanel) {
-      const next = fingerGapTargets(this.app.items, ctx.headPosition, hand).slice(0, MAX_CANDIDATES);
+    const gap = aiming ? fingerGap(ctx.headPosition, hand) : null;
+    if (gap && !nearPanel) {
+      if (!this.volume) {
+        this.volume = new FingerGapVolume();
+        this.app.scene.add(this.volume);
+      }
+      this.volume.update(gap);
+      const next = fingerGapTargets(this.app.items, gap).slice(0, MAX_CANDIDATES);
       if (next.length !== this.candidates.length || next.some((item, i) => item !== this.candidates[i])) {
         this.candidates = next;
         if (next.length && this.panel?.mesh.visible) this.draw(this.panel);
@@ -51,7 +59,8 @@ export class PalmCandidates implements Feature, PointerTarget {
     const remaining = this.candidates.filter((item) => this.app.items.all.includes(item)
       && this.app.items.holdersOf(item).length === 0);
     // 表示中は行を入れ替えない。対象が使えなくなったら一度閉じる。
-    if (!aiming || remaining.length !== this.candidates.length) {
+    if (this.volume) this.volume.visible = gap !== null;
+    if (!gap || remaining.length !== this.candidates.length) {
       this.clearPanel();
     } else if (this.candidates.length) {
       const panel = this.panel ?? this.createPanel();
@@ -136,6 +145,7 @@ export class PalmCandidates implements Feature, PointerTarget {
   }
 
   private clear(): void {
+    if (this.volume) this.volume.visible = false;
     this.clearPanel();
     this.selected = null;
     this.showPreview(null);
@@ -143,6 +153,8 @@ export class PalmCandidates implements Feature, PointerTarget {
 
   end(): void {
     this.clear();
+    this.volume?.dispose();
+    this.volume = null;
     if (this.panel) {
       this.panel.mesh.removeFromParent();
       this.panel.mesh.geometry.dispose();
