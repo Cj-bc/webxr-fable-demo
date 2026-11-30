@@ -4,7 +4,6 @@ import { Holding } from './features/holding';
 import { PalmCandidates } from './features/palmCandidates';
 import { Menu } from './features/menu';
 import { Persistence } from './features/persistence';
-import { SummonGrab } from './interactions/summonGrab';
 import { GrabMethods } from './interactions/grabMethods';
 import { PointerDispatcher, PokePointer, RayPointer } from './ui/pointers';
 import type { PointerMethod } from './ui/pointers';
@@ -12,6 +11,7 @@ import { Input } from './input';
 import { Items } from './items';
 import { Physics } from './physics';
 import { Tools } from './tools';
+import { createToolModel } from './ui/toolModels';
 import { OPTIONAL_FEATURES, REQUIRED_FEATURES } from './xrFeatures';
 
 /** 1 フレームぶんの情報。各機能の update に渡す。 */
@@ -50,7 +50,11 @@ export class App {
   private pointerMethods: readonly PointerMethod[] = [this.poke, this.ray];
   readonly items = new Items();
   readonly menu: Menu;
-  readonly fingerTools = new FingerSelector(this.scene, this.input.left, this.tools);
+  readonly fingerTools = new FingerSelector(
+    this.scene, this.input.left, this.tools,
+    // 先に描く指先モデルの深度が、後から描くメニューのモデルを隠さないようにする。
+    (tool) => createToolModel(tool.id, { depthWrite: false }),
+  );
   readonly holding: Holding;
   readonly physics = new Physics();
   session: XRSession | null = null;
@@ -105,10 +109,6 @@ export class App {
     });
     this.add(this.fingerTools);
     this.add(this.holding);
-    const summon = this.add(new SummonGrab(this));
-    const near = this.grabs.method;
-    this.menu.addToggle('手招きで物を呼ぶ', () => this.grabs.method === summon,
-      (enabled) => { this.grabs.method = enabled ? summon : near; });
     // 終了時に、他の機能が物を片付けるより先に保存できるよう、ここで登録する。
     this.add(this.persistence);
     window.addEventListener('resize', () => {
