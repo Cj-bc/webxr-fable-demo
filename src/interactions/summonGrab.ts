@@ -6,25 +6,22 @@ import { NearGrab } from './grabMethods';
 import { TargetParticles } from './targetParticles';
 import { palmTargets } from './palmTargets';
 
-const FLICK_WINDOW = 0.18;
-const FLICK_ANGLE = 12 * Math.PI / 180;
+const PULL_ANGLE = 12 * Math.PI / 180;
 const PULL_WINDOW = 0.65;
 
-interface Aim {
+interface LockedTarget {
   item: Item;
   start: Vector3;
   direction: Vector3;
   time: number;
-  flickDirection: Vector3;
-  flickTime: number;
-  pullAfter: number;
 }
 
-/** 親指と中指でつまんだまま、手のひらを向けて手前に引くと、物が手元まで来る。 */
+/** 親指と中指で狙い、薬指も合わせて対象を確定してから手前に引く。 */
 export class SummonGrab extends NearGrab implements Feature {
   readonly name = 'summonGrab';
   private readonly summoned = new Set<HandState>();
-  private readonly aims = new Map<HandState, Aim>();
+  private readonly candidates = new Map<HandState, Item>();
+  private readonly lockedTargets = new Map<HandState, LockedTarget>();
   private readonly flights = new Map<Item, HandState>();
   private readonly highlights = new Map<HandState, TargetParticles>();
   private readonly destination = new Vector3();
@@ -36,70 +33,73 @@ export class SummonGrab extends NearGrab implements Feature {
   update(ctx: FrameContext): void {
     const active = this.app.grabs.method === this;
     for (const hand of this.app.input.hands) {
-      const middle = hand.fingertips[1];
-      const contactDistance = hand.thumbTip.radius + middle.radius + 0.012;
-      const pinchingMiddle = hand.tracked && hand.isHand && hand.fingertipsTracked
-        && hand.thumbTip.position.distanceTo(middle.position) <= contactDistance;
-      if (!pinchingMiddle) this.summoned.delete(hand);
+      const [, middle, ring] = hand.fingertips;
+      const thumb = hand.thumbTip;
+      const tracking = hand.tracked && hand.isHand && hand.fingertipsTracked;
+      const pinchingMiddle = tracking
+        && thumb.position.distanceTo(middle.position) <= thumb.radius + middle.radius + 0.012;
+      if (tracking && !pinchingMiddle) this.summoned.delete(hand);
       const canAim = active && pinchingMiddle && !this.summoned.has(hand)
         && !hand.selecting && !hand.squeezing && this.app.items.heldBy(hand).length === 0
         && ![...this.flights.values()].includes(hand);
       if (!canAim) {
-        this.aims.delete(hand);
+        this.candidates.delete(hand);
+        this.lockedTargets.delete(hand);
         this.show(hand, ctx.time);
         continue;
       }
-      const aim = this.aims.get(hand);
+
+      const pinchingRing = thumb.position.distanceTo(ring.position) <= thumb.radius + ring.radius + 0.012;
       const available = (item: Item) => !this.flights.has(item) && !this.app.items.holdersOf(item).length;
-      if (!aim || !this.app.items.all.includes(aim.item) || !available(aim.item)) {
+      if (!pinchingRing) {
+        this.lockedTargets.delete(hand);
         const item = palmTargets(this.app.items, hand).find(available);
-        if (item) {
-          this.aims.set(hand, {
-            item, start: hand.grabPosition.clone(), direction: hand.palmNormal.clone(), time: ctx.time,
-            flickDirection: hand.palmNormal.clone(), flickTime: ctx.time, pullAfter: ctx.time,
-          });
-        } else this.aims.delete(hand);
+        if (item) this.candidates.set(hand, item);
+        else this.candidates.delete(hand);
         this.show(hand, ctx.time, item);
         continue;
       }
 
-      const flickElapsed = ctx.time - aim.flickTime;
-      if (flickElapsed <= FLICK_WINDOW && aim.flickDirection.angleTo(hand.palmNormal) >= FLICK_ANGLE) {
-        const next = palmTargets(this.app.items, hand).find((item) => item !== aim.item && available(item));
-        if (next) aim.item = next;
-        aim.flickDirection.copy(hand.palmNormal);
-        aim.flickTime = ctx.time;
-        aim.pullAfter = ctx.time + FLICK_WINDOW;
-        aim.start.copy(hand.grabPosition);
-        aim.direction.copy(hand.palmNormal);
-        aim.time = ctx.time;
-        this.show(hand, ctx.time, aim.item);
+      const locked = this.lockedTargets.get(hand);
+      if (!locked) {
+        const item = this.candidates.get(hand);
+        this.candidates.delete(hand);
+        if (item && this.app.items.all.includes(item) && available(item)) {
+          this.lockedTargets.set(hand, {
+            item,
+            start: hand.grabPosition.clone(),
+            direction: hand.palmNormal.clone(),
+            time: ctx.time,
+          });
+          this.show(hand, ctx.time, item);
+        } else this.show(hand, ctx.time);
         continue;
       }
-      if (flickElapsed >= FLICK_WINDOW) {
-        aim.flickDirection.copy(hand.palmNormal);
-        aim.flickTime = ctx.time;
+      if (!this.app.items.all.includes(locked.item) || !available(locked.item)) {
+        this.lockedTargets.delete(hand);
+        this.show(hand, ctx.time);
+        continue;
       }
 
-      if (ctx.time < aim.pullAfter || ctx.time - aim.time >= PULL_WINDOW) {
-        aim.start.copy(hand.grabPosition);
-        aim.direction.copy(hand.palmNormal);
-        aim.time = ctx.time;
+      if (ctx.time - locked.time >= PULL_WINDOW) {
+        locked.start.copy(hand.grabPosition);
+        locked.direction.copy(hand.palmNormal);
+        locked.time = ctx.time;
       } else {
-        const travel = this.destination.subVectors(hand.grabPosition, aim.start);
-        if (aim.direction.angleTo(hand.palmNormal) < FLICK_ANGLE
-            && travel.dot(aim.direction) < -0.11 && travel.length() < 0.28) {
-          this.flights.set(aim.item, hand);
+        const travel = this.destination.subVectors(hand.grabPosition, locked.start);
+        if (locked.direction.angleTo(hand.palmNormal) < PULL_ANGLE
+            && travel.dot(locked.direction) < -0.11 && travel.length() < 0.28) {
+          this.flights.set(locked.item, hand);
           this.summoned.add(hand);
-          this.aims.delete(hand);
+          this.lockedTargets.delete(hand);
           this.show(hand, ctx.time);
           continue;
         }
       }
-      this.show(hand, ctx.time, aim.item);
+      this.show(hand, ctx.time, locked.item);
     }
     for (const [item, hand] of this.flights) {
-      if (!hand.tracked || !this.app.items.all.includes(item) || this.app.items.holdersOf(item).length) {
+      if (!active || !hand.tracked || !this.app.items.all.includes(item) || this.app.items.holdersOf(item).length) {
         this.flights.delete(item);
         continue;
       }
@@ -123,7 +123,8 @@ export class SummonGrab extends NearGrab implements Feature {
   }
 
   end(): void {
-    this.aims.clear();
+    this.candidates.clear();
+    this.lockedTargets.clear();
     this.summoned.clear();
     this.flights.clear();
     for (const effect of this.highlights.values()) effect.dispose();
