@@ -78,6 +78,18 @@ function pencil(): THREE.Group {
   return model;
 }
 
+function kaleidoscope(): THREE.Group {
+  const model = new THREE.Group();
+  for (const [index, tint] of [0xff6b6b, 0xffd166, 0x6fe09a].entries()) {
+    const angle = index * 2 * Math.PI / 3;
+    const petal = part(model, new THREE.TorusGeometry(0.15, 0.035, 8, 24), tint,
+      -0.18 * Math.sin(angle), 0.18 * Math.cos(angle));
+    petal.scale.y = 1.4;
+    petal.rotation.z = angle;
+  }
+  return model;
+}
+
 function portal(): THREE.Group {
   const model = new THREE.Group();
   part(model, new THREE.TorusGeometry(0.30, 0.06, 12, 32), 0xaa80ff).scale.y = 1.16;
@@ -93,6 +105,7 @@ const factories = new Map<string, () => THREE.Group>([
   ['block', block],
   ['place', placement],
   ['draw', pencil],
+  ['kaleidoscope', kaleidoscope],
   ['portal', portal],
 ]);
 const templates = new Map<string, THREE.Group>();

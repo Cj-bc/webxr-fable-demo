@@ -44,7 +44,7 @@ const _closest = new THREE.Vector3();
 export class Drawing implements Feature {
   readonly name = 'drawing';
   private readonly strokes: Stroke[] = [];
-  private readonly active = new Map<HandState, Stroke>();
+  private readonly active = new Map<HandState, { strokes: Stroke[]; center: THREE.Vector3; axis: THREE.Vector3 }>();
   private nextColor = 0;
 
   constructor(private readonly app: App) {
@@ -54,6 +54,14 @@ export class Drawing implements Feature {
       hint: 'つまむ/トリガーを引いたまま動かして描く',
       overridesHold: true,
       onSelectStart: (hand) => this.begin(hand),
+      onSelectEnd: (hand) => this.finish(hand),
+    });
+    app.tools.register({
+      id: 'kaleidoscope',
+      label: '万華鏡ペン',
+      hint: 'つまんで動かすと、手のひらを軸に3本の線が広がる',
+      overridesHold: true,
+      onSelectStart: (hand) => this.begin(hand, true),
       onSelectEnd: (hand) => this.finish(hand),
     });
     app.onClear(() => this.clear());
@@ -95,39 +103,53 @@ export class Drawing implements Feature {
   }
 
   update(): void {
-    for (const [hand, stroke] of this.active) {
-      if (!hand.tracked) continue;
+    for (const [hand, brush] of this.active) {
+      if (!hand.tracked) {
+        this.finish(hand);
+        continue;
+      }
       const point = penPosition(hand);
-      const last = stroke.points[stroke.points.length - 1];
-      if (point.distanceTo(last) < MIN_STEP) continue;
-      stroke.points.push(point.clone());
-      rebuild(stroke);
-      if (stroke.points.length >= MAX_POINTS) {
-        // 続きは新しい線で描く。同じ色・同じ点から始めるので、見た目はつながる。
-        const next = this.createStroke(point, stroke.mesh.material.color.getHex());
-        this.active.set(hand, next);
-        this.complete(stroke);
+      const primary = brush.strokes[0];
+      if (point.distanceTo(primary.points[primary.points.length - 1]) < MIN_STEP) continue;
+      for (const [index, stroke] of brush.strokes.entries()) {
+        const next = point.clone();
+        if (index > 0) {
+          next.sub(brush.center).applyAxisAngle(brush.axis, index * 2 * Math.PI / 3).add(brush.center);
+        }
+        stroke.points.push(next);
+        rebuild(stroke);
+        if (stroke.points.length >= MAX_POINTS) {
+          brush.strokes[index] = this.createStroke(next, stroke.mesh.material.color.getHex());
+          this.complete(stroke);
+        }
       }
     }
   }
 
-  private begin(hand: HandState): void {
+  private begin(hand: HandState, kaleidoscope = false): void {
     if (!hand.tracked) return;
-    const color = COLORS[this.nextColor];
-    this.nextColor = (this.nextColor + 1) % COLORS.length;
-    this.active.set(hand, this.createStroke(penPosition(hand), color));
+    this.finish(hand);
+    const center = penPosition(hand).clone();
+    const axis = (hand.isHand ? hand.palmNormal : hand.rayDirection).clone().normalize();
+    const strokes = Array.from({ length: kaleidoscope ? 3 : 1 }, () => {
+      const color = COLORS[this.nextColor];
+      this.nextColor = (this.nextColor + 1) % COLORS.length;
+      return this.createStroke(center, color);
+    });
+    this.active.set(hand, { strokes, center, axis });
   }
 
   private finish(hand: HandState): void {
-    const stroke = this.active.get(hand);
+    const brush = this.active.get(hand);
     this.active.delete(hand);
-    if (!stroke) return;
-    // 動かさずに離した場合は、線にならないので捨てる。
-    if (stroke.points.length < 2) {
-      this.dispose(stroke);
-      this.strokes.splice(this.strokes.indexOf(stroke), 1);
-    } else {
-      this.complete(stroke);
+    if (!brush) return;
+    for (const stroke of brush.strokes) {
+      if (stroke.points.length < 2) {
+        this.dispose(stroke);
+        this.strokes.splice(this.strokes.indexOf(stroke), 1);
+      } else {
+        this.complete(stroke);
+      }
     }
   }
 
