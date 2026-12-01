@@ -49,11 +49,11 @@ export class CanvasPanel {
     this.texture.needsUpdate = true;
   }
 
-  /** ワールド座標の点をキャンバス座標に直す。パネルの外なら null。 */
-  project(world: THREE.Vector3): PanelPoint | null {
+  /** ワールド座標をキャンバス座標に直す。ドラッグ中はパネルの外も追跡できる。 */
+  project(world: THREE.Vector3, allowOutside = false): PanelPoint | null {
     _local.copy(world);
     this.mesh.worldToLocal(_local);
-    return this.toPanelPoint(_local.x, _local.y, _local.z);
+    return this.toPanelPoint(_local.x, _local.y, _local.z, allowOutside);
   }
 
   /** レイとパネルの交点をキャンバス座標で返す。当たらなければ null。 */
@@ -67,8 +67,8 @@ export class CanvasPanel {
     return this.toPanelPoint(_local.x + _direction.x * distance, _local.y + _direction.y * distance, distance);
   }
 
-  private toPanelPoint(x: number, y: number, distance: number): PanelPoint | null {
-    if (Math.abs(x) > this.width / 2 || Math.abs(y) > this.height / 2) return null;
+  private toPanelPoint(x: number, y: number, distance: number, allowOutside = false): PanelPoint | null {
+    if (!allowOutside && (Math.abs(x) > this.width / 2 || Math.abs(y) > this.height / 2)) return null;
     return {
       x: (x + this.width / 2) * this.pixelsPerMeter,
       y: (this.height / 2 - y) * this.pixelsPerMeter,
