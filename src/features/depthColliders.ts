@@ -109,6 +109,7 @@ export class DepthColliders implements Feature {
   private readonly metricsPanel = new CanvasPanel(0.34, 0.092, 1600);
   private showMetrics = false;
   private lastMetricsDraw = -Infinity;
+  private metricsFrames = 0;
   private latestBuild: { queries: number; milliseconds: number; triangles: number } | null = null;
 
   private readonly target = new THREE.WebGLRenderTarget(COLUMNS, ROWS, {
@@ -231,13 +232,20 @@ export class DepthColliders implements Feature {
     if (!this.showMetrics) return;
     mesh.position.set(0.19, -0.14, -0.8).applyQuaternion(ctx.headQuaternion).add(ctx.headPosition);
     mesh.quaternion.copy(ctx.headQuaternion);
-    if (ctx.time - this.lastMetricsDraw < 0.5) return;
+    this.metricsFrames++;
+    const elapsed = ctx.time - this.lastMetricsDraw;
+    if (elapsed < 0.5) return;
+    const fps = Number.isFinite(elapsed) ? this.metricsFrames / elapsed : null;
+    this.metricsFrames = 0;
     this.lastMetricsDraw = ctx.time;
     context.fillStyle = '#10141c';
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.fillStyle = '#ffffff';
     context.font = '26px system-ui, sans-serif';
     context.fillText('深度判定 · 直近の更新', 16, 36);
+    context.textAlign = 'right';
+    context.fillText(fps === null ? '— FPS' : `${fps.toFixed(0)} FPS`, canvas.width - 16, 36);
+    context.textAlign = 'left';
     const sample = this.latestBuild;
     if (sample) {
       context.fillText(`projectPoint  ${sample.queries} 回 / 格子 ${POINT_COUNT} 点`, 16, 80);
