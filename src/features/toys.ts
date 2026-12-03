@@ -76,6 +76,7 @@ export class Toys implements Feature {
   onImpact: ((position: THREE.Vector3, speed: number, kind: ToyKind) => void) | null = null;
 
   private readonly toys: Toy[] = [];
+
   private readonly byCollider = new Map<number, Toy>();
   private readonly held = new Map<HandState, { toy: Toy; button: GrabButton }>();
   private time = 0;
@@ -122,6 +123,14 @@ export class Toys implements Feature {
 
   get count(): number {
     return this.toys.length;
+  }
+
+  /** 回転しても形状全体を含む半径と、物理更新に使う剛体。 */
+  forEachBody(visit: (body: RAPIER.RigidBody, radius: number) => void): void {
+    for (const toy of this.toys) {
+      const radius = BASE_SIZE * toy.scale * (toy.kind === 'block' ? Math.sqrt(3) : 1);
+      visit(toy.body, radius);
+    }
   }
 
   end(): void {
