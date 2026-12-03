@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { App, Feature, FrameContext } from '../app';
 import { GROUP_ALL, GROUP_DEPTH, GROUP_HAND, RAPIER, interactionGroups } from '../physics';
+import { CanvasPanel } from '../ui/canvasPanel';
 import type { Room } from './room';
 
 /** 深度を読み出す格子の大きさ。この数だけ点を取る。 */
@@ -105,6 +106,12 @@ export class DepthColliders implements Feature {
   /** いまの当たり判定の三角形の数 */
   count = 0;
 
+  private readonly metricsPanel = new CanvasPanel(0.34, 0.092, 1600);
+  private showMetrics = false;
+  private lastMetricsDraw = -Infinity;
+  private metricsFrames = 0;
+  private latestBuild: { queries: number; milliseconds: number; triangles: number } | null = null;
+
   private readonly target = new THREE.WebGLRenderTarget(COLUMNS, ROWS, {
     type: THREE.UnsignedByteType,
     format: THREE.RGBAFormat,
@@ -162,6 +169,18 @@ export class DepthColliders implements Feature {
     this.debug.frustumCulled = false;
     app.scene.add(this.debug);
 
+    const hud = this.metricsPanel.mesh;
+    hud.visible = false;
+    hud.material.depthTest = false;
+    hud.material.depthWrite = false;
+    hud.material.userData.occlusion = 'ignore';
+    hud.renderOrder = 110;
+    app.scene.add(hud);
+    app.menu.addToggle('深度判定の計測', () => this.showMetrics, (value) => {
+      this.showMetrics = value;
+      this.lastMetricsDraw = -Infinity;
+    });
+
     app.menu.addToggle(
       '深度で当たる',
       () => this.enabled,
@@ -173,14 +192,19 @@ export class DepthColliders implements Feature {
     this.session++;
     this.pending = false;
     this.lastRequest = -Infinity;
+    this.latestBuild = null;
+    this.lastMetricsDraw = -Infinity;
   }
 
   end(): void {
+    this.metricsPanel.mesh.visible = false;
     this.session++;
     this.setMesh(EMPTY_VERTICES, EMPTY_INDICES);
   }
 
   update(ctx: FrameContext): void {
+    if (!this.enabled) this.latestBuild = null;
+    this.updateMetricsPanel(ctx);
     this.debug.visible = this.room.visible;
     if (!this.enabled) {
       if (this.count > 0) this.setMesh(EMPTY_VERTICES, EMPTY_INDICES);
@@ -200,6 +224,36 @@ export class DepthColliders implements Feature {
       .finally(() => {
         if (snapshot.session === this.session) this.pending = false;
       });
+  }
+
+  private updateMetricsPanel(ctx: FrameContext): void {
+    const { mesh, canvas, context } = this.metricsPanel;
+    mesh.visible = this.showMetrics;
+    if (!this.showMetrics) return;
+    mesh.position.set(0.19, -0.14, -0.8).applyQuaternion(ctx.headQuaternion).add(ctx.headPosition);
+    mesh.quaternion.copy(ctx.headQuaternion);
+    this.metricsFrames++;
+    const elapsed = ctx.time - this.lastMetricsDraw;
+    if (elapsed < 0.5) return;
+    const fps = Number.isFinite(elapsed) ? this.metricsFrames / elapsed : null;
+    this.metricsFrames = 0;
+    this.lastMetricsDraw = ctx.time;
+    context.fillStyle = '#10141c';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = '#ffffff';
+    context.font = '26px system-ui, sans-serif';
+    context.fillText('深度判定 · 直近の更新', 16, 36);
+    context.textAlign = 'right';
+    context.fillText(fps === null ? '— FPS' : `${fps.toFixed(0)} FPS`, canvas.width - 16, 36);
+    context.textAlign = 'left';
+    const sample = this.latestBuild;
+    if (sample) {
+      context.fillText(`projectPoint  ${sample.queries} 回 / 格子 ${POINT_COUNT} 点`, 16, 80);
+      context.fillText(`CPU 更新  ${sample.milliseconds.toFixed(2)} ms / ${sample.triangles} 面`, 16, 124);
+    } else {
+      context.fillText(this.enabled ? '深度の更新待ち' : '深度判定 OFF', 16, 80);
+    }
+    this.metricsPanel.markDirty();
   }
 
   /** 左目の深度を、距離 (m) にしてレンダーターゲットへ書く。 */
@@ -267,6 +321,8 @@ export class DepthColliders implements Feature {
   /** 読み出した距離を格子の点にし、隣り合う点を三角形で結んで、当たり判定を作り直す。 */
   private build(snapshot: Snapshot): void {
     const world = this.app.physics.world;
+    const started = performance.now();
+    let queries = 0;
     const { points, valid } = this;
     for (let index = 0; index < POINT_COUNT; index++) {
       valid[index] = 0;
@@ -281,6 +337,7 @@ export class DepthColliders implements Feature {
       _point.multiplyScalar(meters / -_point.z).applyMatrix4(snapshot.world);
 
       if (snapshot.hands.some((sphere) => onSphere(_point, sphere))) continue;
+      queries++;
       const nearest = world.projectPoint(_point, true, RAPIER.QueryFilterFlags.ONLY_FIXED, ROOM_ONLY);
       if (nearest && (nearest.isInside || _point.distanceTo(nearest.point) < ROOM_MARGIN)) continue;
       _point.toArray(points, index * 3);
@@ -315,6 +372,7 @@ export class DepthColliders implements Feature {
     });
     this.setMesh(new Float32Array(vertices), indices);
     this.wakeTouching();
+    this.latestBuild = { queries, milliseconds: performance.now() - started, triangles: this.count };
   }
 
   /**
