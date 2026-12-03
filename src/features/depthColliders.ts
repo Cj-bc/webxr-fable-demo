@@ -3,6 +3,7 @@ import type { App, Feature, FrameContext } from '../app';
 import { GROUP_ALL, GROUP_DEPTH, GROUP_HAND, RAPIER, interactionGroups } from '../physics';
 import { CanvasPanel } from '../ui/canvasPanel';
 import type { Room } from './room';
+import type { Toys } from './toys';
 
 /** 深度を読み出す格子の大きさ。この数だけ点を取る。 */
 const COLUMNS = 32;
@@ -10,6 +11,10 @@ const ROWS = 32;
 const POINT_COUNT = COLUMNS * ROWS;
 /** 深度を読み出す間隔 (秒)。読み出しが終わるまでは次を始めない。 */
 const INTERVAL = 0.1;
+/** 次の読み出しと非同期転送が終わるまでの移動を見込む (秒)。 */
+const LOOKAHEAD = INTERVAL * 2;
+/** 格子の隣接点と深度の揺れを含める余白 (m)。 */
+const LOCAL_MARGIN = 0.25;
 /** この範囲の距離 (m) の点だけを使う。近すぎる所と遠い所は誤差が大きい。 */
 const MIN_RANGE = 0.25;
 const MAX_RANGE = 4;
@@ -110,7 +115,7 @@ export class DepthColliders implements Feature {
   private showMetrics = false;
   private lastMetricsDraw = -Infinity;
   private metricsFrames = 0;
-  private latestBuild: { queries: number; milliseconds: number; triangles: number } | null = null;
+  private latestBuild: { queries: number; milliseconds: number; triangles: number; samples: number } | null = null;
 
   private readonly target = new THREE.WebGLRenderTarget(COLUMNS, ROWS, {
     type: THREE.UnsignedByteType,
@@ -151,6 +156,7 @@ export class DepthColliders implements Feature {
   constructor(
     private readonly app: App,
     private readonly room: Room,
+    private readonly toys: Toys,
   ) {
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
     quad.frustumCulled = false;
@@ -210,6 +216,11 @@ export class DepthColliders implements Feature {
       if (this.count > 0) this.setMesh(EMPTY_VERTICES, EMPTY_INDICES);
       return;
     }
+    if (this.toys.count === 0) {
+      if (this.count > 0) this.setMesh(EMPTY_VERTICES, EMPTY_INDICES);
+      this.latestBuild = { queries: 0, milliseconds: 0, triangles: 0, samples: 0 };
+      return;
+    }
     if (this.pending || ctx.time - this.lastRequest < INTERVAL) return;
     const snapshot = this.render(ctx);
     if (!snapshot) return;
@@ -248,7 +259,7 @@ export class DepthColliders implements Feature {
     context.textAlign = 'left';
     const sample = this.latestBuild;
     if (sample) {
-      context.fillText(`projectPoint  ${sample.queries} 回 / 格子 ${POINT_COUNT} 点`, 16, 80);
+      context.fillText(`projectPoint  ${sample.queries} 回 / 候補 ${sample.samples} 点`, 16, 80);
       context.fillText(`CPU 更新  ${sample.milliseconds.toFixed(2)} ms / ${sample.triangles} 面`, 16, 124);
     } else {
       context.fillText(this.enabled ? '深度の更新待ち' : '深度判定 OFF', 16, 80);
@@ -322,6 +333,22 @@ export class DepthColliders implements Feature {
   private build(snapshot: Snapshot): void {
     const world = this.app.physics.world;
     const started = performance.now();
+    if (this.toys.count === 0) return;
+    const bounds: THREE.Box3[] = [];
+    this.toys.forEachBody((body, radius) => {
+      const position = body.translation();
+      const velocity = body.linvel();
+      const start = new THREE.Vector3(position.x, position.y, position.z);
+      const end = start.clone().addScaledVector(velocity, LOOKAHEAD);
+      const box = new THREE.Box3().setFromPoints([start, end]).expandByScalar(radius + LOCAL_MARGIN);
+      if (body.isDynamic()) {
+        // 落下中に軌道が下へ曲がる分も含める。
+        box.min.y += Math.min(0, world.gravity.y) * LOOKAHEAD ** 2;
+      }
+      bounds.push(box);
+    });
+
+    let samples = 0;
     let queries = 0;
     const { points, valid } = this;
     for (let index = 0; index < POINT_COUNT; index++) {
@@ -336,6 +363,9 @@ export class DepthColliders implements Feature {
       _point.set(x * 2 - 1, y * 2 - 1, -1).applyMatrix4(snapshot.inverseProjection);
       _point.multiplyScalar(meters / -_point.z).applyMatrix4(snapshot.world);
 
+      if (!bounds.some((box) => box.containsPoint(_point))) continue;
+      samples++;
+
       if (snapshot.hands.some((sphere) => onSphere(_point, sphere))) continue;
       queries++;
       const nearest = world.projectPoint(_point, true, RAPIER.QueryFilterFlags.ONLY_FIXED, ROOM_ONLY);
@@ -348,12 +378,13 @@ export class DepthColliders implements Feature {
     const triangles: number[] = [];
     for (let row = 0; row < ROWS - 1; row++) {
       for (let column = 0; column < COLUMNS - 1; column++) {
+        const i = row * COLUMNS + column;
+        if (!valid[i + 1] || !valid[i + COLUMNS]) continue;
         const right = this.continuous(column, row, 1, 0);
         const up = this.continuous(column, row, 0, 1);
         const diagonal = this.continuous(column + 1, row, -1, 1);
         const top = this.continuous(column, row + 1, 1, 0);
         const side = this.continuous(column + 1, row, 0, 1);
-        const i = row * COLUMNS + column;
         if (right && up && diagonal) triangles.push(i, i + 1, i + COLUMNS);
         if (side && top && diagonal) triangles.push(i + 1, i + COLUMNS + 1, i + COLUMNS);
       }
@@ -372,7 +403,7 @@ export class DepthColliders implements Feature {
     });
     this.setMesh(new Float32Array(vertices), indices);
     this.wakeTouching();
-    this.latestBuild = { queries, milliseconds: performance.now() - started, triangles: this.count };
+    this.latestBuild = { queries, milliseconds: performance.now() - started, triangles: this.count, samples };
   }
 
   /**
